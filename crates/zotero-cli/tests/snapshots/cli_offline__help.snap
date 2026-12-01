@@ -1,0 +1,11 @@
+---
+source: crates/zotero-cli/tests/cli_offline.rs
+expression: "String::from_utf8(output.stdout).unwrap()"
+---
+Command-line interface for Zotero Desktop
+
+Usage: zocl
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version

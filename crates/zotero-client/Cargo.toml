@@ -1,0 +1,10 @@
+[package]
+name = "zotero-client"
+description = "Rust client library for Zotero Desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+include = ["src/**", "README.md", "LICENSE"]

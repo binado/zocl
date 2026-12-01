@@ -1,0 +1,49 @@
+[tools]
+prek = "latest"
+
+[hooks]
+postinstall = "prek install"
+
+[tasks.format-check]
+run = "cargo fmt --all -- --check"
+
+[tasks.format]
+run = "cargo fmt --all"
+
+[tasks.lint]
+run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
+
+[tasks.test]
+run = "cargo test --locked --workspace --all-features"
+
+[tasks.snap]
+description = "Rewrite the CLI snapshots"
+env = { INSTA_UPDATE = "always" }
+run = "cargo test --locked -p zotero-cli --test cli_offline"
+
+[tasks.build]
+run = "cargo build --locked --workspace --all-features"
+
+[tasks.check]
+run = "cargo check --locked --workspace --all-targets --all-features"
+
+[tasks.doc]
+run = 'RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features'
+
+[tasks.ci]
+description = "Run formatting, lint, tests, build, and docs"
+run = [
+    { task = "format-check" },
+    { task = "lint" },
+    { task = "test" },
+    { task = "build" },
+    { task = "doc" },
+]
+
+[tasks.check-all]
+description = "Run formatting, lint, and type checks"
+run = [
+    { task = "format-check" },
+    { task = "lint" },
+    { task = "check" },
+]
