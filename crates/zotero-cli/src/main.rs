@@ -27,6 +27,13 @@ fn main() -> ExitCode {
                 eprintln!("{report}");
             } else {
                 eprintln!("{error:#}");
+                if let Some(Error::Attachment {
+                    attachment_key: Some(key),
+                    ..
+                }) = error.downcast_ref::<Error>()
+                {
+                    eprintln!("To resume this upload, retry with --attachment-key {key}.");
+                }
             }
             ExitCode::FAILURE
         }
