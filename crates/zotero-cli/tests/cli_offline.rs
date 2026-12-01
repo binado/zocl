@@ -26,3 +26,51 @@ fn version() {
         concat!("zocl ", env!("CARGO_PKG_VERSION"), "\n")
     );
 }
+
+#[test]
+fn invalid_stdin_reports_json_on_stderr() {
+    use serde_json::Value;
+    let out = Command::new(env!("CARGO_BIN_EXE_zocl"))
+        .args(["items", "add", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(err["error"].as_str().unwrap().contains("item JSON"));
+}
+
+#[test]
+fn reads_api_url_from_dotenv_and_reports_parent_on_failure() {
+    use serde_json::Value;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".env"), "ZOTERO_API_URL=invalid\n").unwrap();
+    let bin = env!("CARGO_BIN_EXE_zocl");
+    let out = Command::new(bin)
+        .current_dir(dir.path())
+        .env_remove("ZOTERO_API_URL")
+        .args(["items", "get", "PARENT23", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(err["error"].as_str().unwrap().contains("invalid API URL"));
+    let out = Command::new(bin)
+        .current_dir(dir.path())
+        .env("ZOTERO_API_URL", "http://127.0.0.1:1/api/")
+        .args([
+            "attachments",
+            "add",
+            "PARENT23",
+            "--url",
+            "http://127.0.0.1:1/missing",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["parent_key"], "PARENT23");
+    assert!(err["attachment_key"].is_null());
+}
