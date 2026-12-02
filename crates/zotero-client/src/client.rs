@@ -10,7 +10,11 @@ use crate::Error;
 
 pub const DEFAULT_API_URL: &str = "http://localhost:23119/api/";
 
-/// A session with one desktop library. Write access is requested on the first write.
+/// A session with one desktop library.
+///
+/// Writes use the supplied key if there is one. With no key, or if Zotero rejects it
+/// with 401, the client asks Zotero to authorize the app. The key is kept for later
+/// writes only if Zotero reports that the approval is remembered.
 pub struct Client {
     pub(crate) http: HttpClient,
     pub(crate) base: Url,
@@ -20,7 +24,8 @@ pub struct Client {
 
 impl Client {
     /// `api_url` is the local API root, including the `/api` path.
-    /// Pass a remembered local key to reuse an existing write authorization.
+    /// Pass a key obtained from Zotero earlier (for example from `ZOTERO_API_KEY`) to
+    /// reuse a write authorization. The client never stores a key itself.
     pub fn new(api_url: &str, key: Option<String>) -> Result<Self, Error> {
         Ok(Self {
             base: Url::parse(&format!("{}/", api_url.trim_end_matches('/')))?,
@@ -83,6 +88,11 @@ impl Client {
         checked(response)
     }
 
+    /// The key currently held for writes, if Zotero approved it for reuse.
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
     pub(crate) fn item_url(&self, key: &str) -> Result<Url, Error> {
         if key.len() != 8
             || !key
@@ -90,7 +100,7 @@ impl Client {
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         {
             return Err(Error::Protocol(
-                "expected an eight-character Zotero item key",
+                "expected an eight-character Zotero item key of uppercase letters and digits",
             ));
         }
         Ok(self.base.join(&format!("users/0/items/{key}"))?)
@@ -104,7 +114,10 @@ pub(crate) fn checked(response: Response) -> Result<Response, Error> {
     } else {
         Err(Error::Server {
             status,
-            message: response.text()?.trim().to_owned(),
+            message: response
+                .text()
+                .map(|t| t.trim().to_owned())
+                .unwrap_or_else(|e| format!("<unreadable response body: {e}>")),
         })
     }
 }

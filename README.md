@@ -4,7 +4,7 @@ A Rust client and command-line interface for the personal library in Zotero Desk
 
 ## Getting started
 
-Install the CLI from this checkout with `cargo install --path crates/zotero-cli --locked`. Open Zotero 10 or newer and enable “Allow other applications on this computer to communicate with Zotero” in Settings → Advanced.
+Install the CLI from this checkout with `cargo install --path crates/zotero-cli --locked`. Open Zotero (reads work with the local API; writes need Zotero 10 or newer) and enable “Allow other applications on this computer to communicate with Zotero” in Settings → Advanced.
 
 ```sh
 zocl items add --help
@@ -14,7 +14,7 @@ zocl items search "attention" --limit 5 --json
 zocl items get ITEM_KEY --json
 ```
 
-Use the parent key returned by `items add` in the attachment and lookup commands. The CLI reads `ZOTERO_API_URL` (default `http://localhost:23119/api/`) and optional `ZOTERO_API_KEY` from the environment or a local `.env`. Writes prompt for permission in Zotero when a valid local key is unavailable. [Zotero local API](https://www.zotero.org/support/dev/web_api/v3/local_api)
+Use the `key` returned by `items add` in the attachment and lookup commands. The CLI reads `ZOTERO_API_URL` (default `http://localhost:23119/api/`) and optional `ZOTERO_API_KEY` from the environment or a local `.env`. Writes prompt for permission in Zotero when a valid local key is unavailable; a key is reused within one command only if you choose to remember the approval. [Zotero local API](https://www.zotero.org/support/dev/web_api/v3/local_api)
 
 ## Development
 

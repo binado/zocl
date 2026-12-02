@@ -7,13 +7,13 @@ use zotero_client::{Client, DEFAULT_API_URL, Item};
 use crate::cli::{Attachments, Cli, Command, Items};
 
 pub(crate) fn run(cli: Cli) -> Result<()> {
-    match dotenv::dotenv() {
+    match dotenvy::dotenv() {
         Ok(_) => (),
-        Err(dotenv::Error::Io(ref e)) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => anyhow::bail!("could not load .env"),
+        Err(dotenvy::Error::Io(ref e)) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(anyhow::Error::new(e).context("could not load .env")),
     }
-    let api_url = std::env::var("ZOTERO_API_URL").unwrap_or_else(|_| DEFAULT_API_URL.into());
-    let mut client = Client::new(&api_url, std::env::var("ZOTERO_API_KEY").ok())?;
+    let api_url = env_var("ZOTERO_API_URL")?.unwrap_or_else(|| DEFAULT_API_URL.into());
+    let mut client = Client::new(&api_url, env_var("ZOTERO_API_KEY")?)?;
     let json = cli.json;
     let mut out = io::stdout().lock();
     match cli.command {
@@ -49,6 +49,14 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn env_var(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("could not read {name}"))),
+    }
 }
 
 fn print_result(

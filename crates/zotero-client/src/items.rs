@@ -45,26 +45,31 @@ impl Client {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let http = self.http.clone();
         let items = [item];
-        let reply: Value = self
+        let text = self
             .write(|| {
                 http.post(url.clone())
                     .header("Zotero-Write-Token", &token)
                     .json(&items)
             })?
-            .json()?;
+            .text()?;
+        let reply: Value = serde_json::from_str(&text).map_err(|_| Error::UnexpectedResponse {
+            context: "creating an item (the record may already exist in Zotero)",
+            body: text.clone(),
+        })?;
         if let Some(failure) = reply.pointer("/failed/0") {
-            return Err(Error::ItemRejected(
-                failure["message"]
-                    .as_str()
-                    .unwrap_or("item write failed")
-                    .into(),
-            ));
+            return Err(Error::ItemRejected(match failure["message"].as_str() {
+                Some(message) => message.into(),
+                None => failure.to_string(),
+            }));
         }
         let key = reply
             .pointer("/successful/0/key")
             .or_else(|| reply.pointer("/success/0"))
             .and_then(Value::as_str)
-            .ok_or(Error::Protocol("missing key in Zotero item write response"))?;
+            .ok_or_else(|| Error::UnexpectedResponse {
+                context: "creating an item (the record may already exist in Zotero)",
+                body: text.clone(),
+            })?;
         Ok(CreatedItem { key: key.into() })
     }
 

@@ -162,3 +162,181 @@ fn failed_registration_can_resume_on_same_child() {
     assert_eq!(attachment.key, "CHILD234");
     worker.join().unwrap();
 }
+
+fn attach_server() -> (Server, String) {
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr());
+    (server, base)
+}
+
+#[test]
+fn rejects_non_pdf_download_before_creating_a_child() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/paper.pdf");
+        req.respond(
+            Response::from_string("<html>log in</html>")
+                .with_header(Header::from_bytes("Content-Type", "text/html").unwrap()),
+        )
+        .unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let error = client
+        .attach_pdf_from_url("PARENT23", &format!("{base}/paper.pdf"))
+        .unwrap_err();
+    assert!(error.attachment_key().is_none());
+    assert!(matches!(&error, Error::Attachment { source, .. }
+            if matches!(**source, Error::NotPdf { ref content_type, .. }
+                if content_type.as_deref() == Some("text/html"))));
+    worker.join().unwrap();
+}
+
+#[test]
+fn refuses_upload_url_outside_the_local_server() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/paper.pdf");
+        req.respond(Response::from_data(PDF)).unwrap();
+        root(&server);
+        let req = next(&server, "POST", "/api/users/0/items");
+        req.respond(Response::from_string(CHILD)).unwrap();
+        let req = next(&server, "POST", "/api/users/0/items/CHILD234/file");
+        req.respond(Response::from_string(
+            json!({"url":"http://other-host.invalid/upload","contentType":"application/pdf",
+            "uploadKey":"test"})
+            .to_string(),
+        ))
+        .unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let error = client
+        .attach_pdf_from_url("PARENT23", &format!("{base}/paper.pdf"))
+        .unwrap_err();
+    assert_eq!(error.attachment_key(), Some("CHILD234"));
+    assert!(error.to_string().contains("CHILD234"));
+    worker.join().unwrap();
+}
+
+fn child_record(base: &str, parent: &str, md5: Option<String>) -> String {
+    let mut data = json!({"itemType":"attachment","parentItem":parent,
+        "linkMode":"imported_url","url":format!("{base}/paper.pdf")});
+    if let Some(md5) = md5 {
+        data["md5"] = json!(md5);
+    }
+    json!({"key":"CHILD234","version":2,"data":data}).to_string()
+}
+
+#[test]
+fn resume_skips_upload_when_md5_already_matches() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let record = child_record(&base, "PARENT23", Some(format!("{:x}", md5::compute(PDF))));
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/api/users/0/items/CHILD234");
+        req.respond(Response::from_string(record)).unwrap();
+        let req = next(&server, "GET", "/paper.pdf");
+        req.respond(Response::from_data(PDF)).unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let attachment = client
+        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .unwrap();
+    assert_eq!(attachment.key, "CHILD234");
+    worker.join().unwrap();
+}
+
+#[test]
+fn resume_names_the_mismatched_field_and_uploads_nothing() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let record = child_record(&base, "OTHER234", None);
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/api/users/0/items/CHILD234");
+        req.respond(Response::from_string(record)).unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let error = client
+        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .unwrap_err();
+    assert!(error.to_string().contains("CHILD234"));
+    assert!(matches!(&error, Error::Attachment { source, .. }
+            if matches!(**source, Error::AttachmentMismatch { field: "parentItem", .. })));
+    worker.join().unwrap();
+}
+
+#[test]
+fn resume_replaces_a_changed_file_with_if_match() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let record = child_record(&base, "PARENT23", Some("0".repeat(32)));
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/api/users/0/items/CHILD234");
+        req.respond(Response::from_string(record)).unwrap();
+        let req = next(&server, "GET", "/paper.pdf");
+        req.respond(Response::from_data(PDF)).unwrap();
+        root(&server);
+        let req = next(&server, "POST", "/api/users/0/items/CHILD234/file");
+        assert_eq!(header(&req, "If-Match"), Some("0".repeat(32).as_str()));
+        assert_eq!(header(&req, "If-None-Match"), None);
+        req.respond(Response::from_string(r#"{"exists":1}"#))
+            .unwrap();
+    });
+    client
+        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn unparsable_create_response_keeps_the_body() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api/"), Some("local-key".into())).unwrap();
+    let draft: NewItem = serde_json::from_value(json!({"itemType":"book","title":"T"})).unwrap();
+    let worker = thread::spawn(move || {
+        root(&server);
+        let req = next(&server, "POST", "/api/users/0/items");
+        req.respond(Response::from_string("not json")).unwrap();
+    });
+    let error = client.create_item(&draft).unwrap_err();
+    assert!(matches!(&error, Error::UnexpectedResponse { body, .. } if body == "not json"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn rejects_reserved_fields_and_malformed_keys_without_a_request() {
+    let mut client = Client::new("http://127.0.0.1:1/api/", None).unwrap();
+    let draft: NewItem =
+        serde_json::from_value(json!({"itemType":"book","title":"T","key":"ABCD2345"})).unwrap();
+    assert!(matches!(
+        client.create_item(&draft),
+        Err(Error::Protocol(_))
+    ));
+    for key in ["../x", "abcd2345", "SHORT"] {
+        assert!(
+            matches!(client.get_item(key), Err(Error::Protocol(_))),
+            "{key}"
+        );
+    }
+}

@@ -1,8 +1,21 @@
-use std::process::Command;
+use std::process::Command as Process;
+
+/// The binary with Zotero settings removed, so tests never see the developer's own.
+struct Command;
+
+impl Command {
+    fn without_zotero_env(bin: &str) -> Process {
+        let mut command = Process::new(bin);
+        command
+            .env_remove("ZOTERO_API_URL")
+            .env_remove("ZOTERO_API_KEY");
+        command
+    }
+}
 
 #[test]
 fn help() {
-    let output = Command::new(env!("CARGO_BIN_EXE_zocl"))
+    let output = Command::without_zotero_env(env!("CARGO_BIN_EXE_zocl"))
         .arg("--help")
         .output()
         .unwrap();
@@ -14,7 +27,7 @@ fn help() {
 
 #[test]
 fn version() {
-    let output = Command::new(env!("CARGO_BIN_EXE_zocl"))
+    let output = Command::without_zotero_env(env!("CARGO_BIN_EXE_zocl"))
         .arg("--version")
         .output()
         .unwrap();
@@ -30,7 +43,7 @@ fn version() {
 #[test]
 fn invalid_stdin_reports_json_on_stderr() {
     use serde_json::Value;
-    let out = Command::new(env!("CARGO_BIN_EXE_zocl"))
+    let out = Command::without_zotero_env(env!("CARGO_BIN_EXE_zocl"))
         .args(["items", "add", "--json"])
         .output()
         .unwrap();
@@ -41,12 +54,12 @@ fn invalid_stdin_reports_json_on_stderr() {
 }
 
 #[test]
-fn reads_api_url_from_dotenv_and_reports_parent_on_failure() {
+fn dotenv_url_is_used_and_attachment_failure_reports_parent() {
     use serde_json::Value;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(".env"), "ZOTERO_API_URL=invalid\n").unwrap();
     let bin = env!("CARGO_BIN_EXE_zocl");
-    let out = Command::new(bin)
+    let out = Command::without_zotero_env(bin)
         .current_dir(dir.path())
         .env_remove("ZOTERO_API_URL")
         .args(["items", "get", "PARENT23", "--json"])
@@ -55,7 +68,7 @@ fn reads_api_url_from_dotenv_and_reports_parent_on_failure() {
     assert!(!out.status.success());
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert!(err["error"].as_str().unwrap().contains("invalid API URL"));
-    let out = Command::new(bin)
+    let out = Command::without_zotero_env(bin)
         .current_dir(dir.path())
         .env("ZOTERO_API_URL", "http://127.0.0.1:1/api/")
         .args([
@@ -77,7 +90,7 @@ fn reads_api_url_from_dotenv_and_reports_parent_on_failure() {
 
 #[test]
 fn plain_attachment_error_shows_resume_argument_when_child_key_is_known() {
-    let out = Command::new(env!("CARGO_BIN_EXE_zocl"))
+    let out = Command::without_zotero_env(env!("CARGO_BIN_EXE_zocl"))
         .env("ZOTERO_API_URL", "http://127.0.0.1:1/api/")
         .args([
             "attachments",
