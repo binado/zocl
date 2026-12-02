@@ -3,7 +3,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tiny_http::{Header, Request, Response, Server};
-use zotero_client::{Client, Error, NewItem};
+use zotero_client::{Client, Error, ItemKey, NewItem};
+
+fn key(s: &str) -> ItemKey {
+    s.parse().unwrap()
+}
 
 const PDF: &[u8] = b"%PDF-1.4\nexample\n%%EOF";
 const CHILD: &str = include_str!("fixtures/created_attachment.json");
@@ -92,7 +96,7 @@ fn creates_item_after_expired_key_and_reports_per_item_failures() {
         ))
         .unwrap();
     });
-    assert_eq!(client.create_item(&draft).unwrap().key, "PARENT23");
+    assert_eq!(client.create_item(&draft).unwrap().key.as_str(), "PARENT23");
     assert!(
         matches!(client.create_item(&draft), Err(Error::ItemRejected(msg)) if msg == "unknown field")
     );
@@ -150,16 +154,16 @@ fn failed_registration_can_resume_on_same_child() {
     });
 
     let error = client
-        .attach_pdf_from_url("PARENT23", &pdf_url)
+        .attach_pdf_from_url(&key("PARENT23"), &pdf_url)
         .unwrap_err();
     assert!(
         matches!(error, Error::Attachment { parent_key, attachment_key: Some(child), .. }
-        if parent_key == "PARENT23" && child == "CHILD234")
+        if parent_key.as_str() == "PARENT23" && child.as_str() == "CHILD234")
     );
     let attachment = client
-        .resume_pdf_from_url("PARENT23", "CHILD234", &pdf_url)
+        .resume_pdf_from_url(&key("PARENT23"), &key("CHILD234"), &pdf_url)
         .unwrap();
-    assert_eq!(attachment.key, "CHILD234");
+    assert_eq!(attachment.key.as_str(), "CHILD234");
     worker.join().unwrap();
 }
 
@@ -188,7 +192,7 @@ fn rejects_non_pdf_download_before_creating_a_child() {
         );
     });
     let error = client
-        .attach_pdf_from_url("PARENT23", &format!("{base}/paper.pdf"))
+        .attach_pdf_from_url(&key("PARENT23"), &format!("{base}/paper.pdf"))
         .unwrap_err();
     assert!(error.attachment_key().is_none());
     assert!(matches!(&error, Error::Attachment { source, .. }
@@ -222,9 +226,9 @@ fn refuses_upload_url_outside_the_local_server() {
         );
     });
     let error = client
-        .attach_pdf_from_url("PARENT23", &format!("{base}/paper.pdf"))
+        .attach_pdf_from_url(&key("PARENT23"), &format!("{base}/paper.pdf"))
         .unwrap_err();
-    assert_eq!(error.attachment_key(), Some("CHILD234"));
+    assert_eq!(error.attachment_key().map(|k| k.as_str()), Some("CHILD234"));
     assert!(error.to_string().contains("CHILD234"));
     worker.join().unwrap();
 }
@@ -256,9 +260,13 @@ fn resume_skips_upload_when_md5_already_matches() {
         );
     });
     let attachment = client
-        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .resume_pdf_from_url(
+            &key("PARENT23"),
+            &key("CHILD234"),
+            &format!("{base}/paper.pdf"),
+        )
         .unwrap();
-    assert_eq!(attachment.key, "CHILD234");
+    assert_eq!(attachment.key.as_str(), "CHILD234");
     worker.join().unwrap();
 }
 
@@ -278,7 +286,11 @@ fn resume_names_the_mismatched_field_and_uploads_nothing() {
         );
     });
     let error = client
-        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .resume_pdf_from_url(
+            &key("PARENT23"),
+            &key("CHILD234"),
+            &format!("{base}/paper.pdf"),
+        )
         .unwrap_err();
     assert!(error.to_string().contains("CHILD234"));
     assert!(matches!(&error, Error::Attachment { source, .. }
@@ -304,7 +316,11 @@ fn resume_replaces_a_changed_file_with_if_match() {
             .unwrap();
     });
     client
-        .resume_pdf_from_url("PARENT23", "CHILD234", &format!("{base}/paper.pdf"))
+        .resume_pdf_from_url(
+            &key("PARENT23"),
+            &key("CHILD234"),
+            &format!("{base}/paper.pdf"),
+        )
         .unwrap();
     worker.join().unwrap();
 }
@@ -325,18 +341,191 @@ fn unparsable_create_response_keeps_the_body() {
 }
 
 #[test]
-fn rejects_reserved_fields_and_malformed_keys_without_a_request() {
-    let mut client = Client::new("http://127.0.0.1:1/api/", None).unwrap();
-    let draft: NewItem =
-        serde_json::from_value(json!({"itemType":"book","title":"T","key":"ABCD2345"})).unwrap();
-    assert!(matches!(
-        client.create_item(&draft),
-        Err(Error::Protocol(_))
-    ));
-    for key in ["../x", "abcd2345", "SHORT"] {
+fn item_keys_and_new_items_are_validated_at_construction() {
+    for bad in ["../x", "abcd2345", "SHORT", "ABCD23456", ""] {
         assert!(
-            matches!(client.get_item(key), Err(Error::Protocol(_))),
-            "{key}"
+            matches!(bad.parse::<ItemKey>(), Err(Error::InvalidItemKey(_))),
+            "{bad}"
         );
     }
+    assert!(serde_json::from_value::<ItemKey>(json!("nope")).is_err());
+    assert_eq!(key("ABCD2345").to_string(), "ABCD2345");
+
+    for field in ["key", "version", "data", "itemType", "title"] {
+        assert!(matches!(
+            NewItem::new("book").with_field(field, json!("x")),
+            Err(Error::InvalidItem(_))
+        ));
+        if !["itemType", "title"].contains(&field) {
+            assert!(
+                serde_json::from_value::<NewItem>(json!({"itemType":"book", field: "x"})).is_err()
+            );
+        }
+    }
+    assert!(serde_json::from_value::<NewItem>(json!({"title":"no type"})).is_err());
+    assert!(serde_json::from_value::<NewItem>(json!({"itemType":"book","title":3})).is_err());
+    let note: NewItem =
+        serde_json::from_value(json!({"itemType":"note","note":"<p>x</p>"})).unwrap();
+    assert_eq!(note.title(), None);
+    assert_eq!(
+        serde_json::to_value(&note).unwrap(),
+        json!({"itemType":"note","note":"<p>x</p>"})
+    );
+    let built = NewItem::new("book")
+        .with_title("T")
+        .with_field("url", json!("u"))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&built).unwrap(),
+        json!({"itemType":"book","title":"T","url":"u"})
+    );
+}
+
+#[test]
+fn rejects_unusable_api_urls() {
+    for url in ["invalid", "ftp://127.0.0.1/api", "mailto:a@b.c"] {
+        assert!(
+            matches!(Client::new(url, None), Err(Error::InvalidUrl { .. })),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn reads_send_query_parameters_and_map_errors() {
+    let (server, base) = attach_server();
+    let client = Client::new(&format!("{base}/api"), None).unwrap();
+    let worker = thread::spawn(move || {
+        let req = next(
+            &server,
+            "GET",
+            "/api/users/0/items/top?q=attention&limit=100",
+        );
+        assert_eq!(header(&req, "Zotero-API-Version"), Some("3"));
+        req.respond(Response::from_string(
+            json!([{"key":"ABCD2345","version":7,"data":{"title":"Attention"}}]).to_string(),
+        ))
+        .unwrap();
+        let req = next(&server, "GET", "/api/users/0/items/top?q=a&limit=1");
+        req.respond(Response::from_string("[]")).unwrap();
+        let req = next(&server, "GET", "/api/users/0/items/MISSING2");
+        req.respond(Response::from_string("Not found").with_status_code(404))
+            .unwrap();
+    });
+    let items = client.search_items("attention", 500).unwrap();
+    assert_eq!(items[0].str_field("title"), Some("Attention"));
+    assert!(client.search_items("a", 0).unwrap().is_empty());
+    assert!(matches!(
+        client.get_item(&key("MISSING2")),
+        Err(Error::Server { status, message }) if status.as_u16() == 404 && message == "Not found"
+    ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn does_not_follow_redirects_with_the_api_key() {
+    let (server, base) = attach_server();
+    let client = Client::new(&format!("{base}/api"), Some("secret".into())).unwrap();
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/api/users/0/items/ABCD2345");
+        req.respond(
+            Response::empty(302)
+                .with_header(Header::from_bytes("Location", "http://other-host.invalid/").unwrap()),
+        )
+        .unwrap();
+    });
+    assert!(matches!(
+        client.get_item(&key("ABCD2345")),
+        Err(Error::Server { status, .. }) if status.as_u16() == 302
+    ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn rejects_oversized_pdf_downloads() {
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api"), Some("k".into()))
+        .unwrap()
+        .with_max_pdf_bytes(10);
+    let worker = thread::spawn(move || {
+        let req = next(&server, "GET", "/paper.pdf");
+        req.respond(Response::from_data(PDF)).unwrap();
+    });
+    let error = client
+        .attach_pdf_from_url(&key("PARENT23"), &format!("{base}/paper.pdf"))
+        .unwrap_err();
+    assert!(matches!(&error, Error::Attachment { source, .. }
+        if matches!(**source, Error::PdfTooLarge { limit: 10, .. })));
+    worker.join().unwrap();
+}
+
+#[test]
+fn write_errors_cover_server_id_key_and_authorization_failures() {
+    let (server, base) = attach_server();
+    let draft = NewItem::new("book").with_title("T");
+    let mut client = Client::new(&format!("{base}/api"), None).unwrap();
+    let worker = thread::spawn(move || {
+        // No Zotero-Server-ID: writes unsupported.
+        let req = next(&server, "GET", "/api/");
+        req.respond(Response::from_string("other")).unwrap();
+        // Denied authorization (403), after which the server ID is probed again.
+        root(&server);
+        let req = next(&server, "POST", "/api/local/authorize");
+        req.respond(Response::from_string("denied").with_status_code(403))
+            .unwrap();
+        // The 403 reset the cached server ID, so it is probed again.
+        root(&server);
+        let req = next(&server, "POST", "/api/local/authorize");
+        req.respond(Response::from_string("denied").with_status_code(403))
+            .unwrap();
+    });
+    assert!(matches!(
+        client.create_item(&draft),
+        Err(Error::UnsupportedServer { .. })
+    ));
+    assert!(matches!(
+        client.create_item(&draft),
+        Err(Error::Server { status, .. }) if status.as_u16() == 403
+    ));
+    assert!(matches!(
+        client.create_item(&draft),
+        Err(Error::Server { status, .. }) if status.as_u16() == 403
+    ));
+    worker.join().unwrap();
+    assert!(!client.key_was_rejected());
+}
+
+#[test]
+fn reports_a_rejected_key_and_invalid_header_values() {
+    let (server, base) = attach_server();
+    let draft = NewItem::new("book").with_title("T");
+    let mut client = Client::new(&format!("{base}/api"), Some("bad\nkey".into())).unwrap();
+    let worker = thread::spawn(move || root(&server));
+    assert!(matches!(
+        client.create_item(&draft),
+        Err(Error::InvalidApiKey {
+            origin: "configured"
+        })
+    ));
+    worker.join().unwrap();
+
+    let (server, base) = attach_server();
+    let mut client = Client::new(&format!("{base}/api"), Some("old".into())).unwrap();
+    let worker = thread::spawn(move || {
+        root(&server);
+        let req = next(&server, "POST", "/api/users/0/items");
+        req.respond(Response::from_string("no").with_status_code(401))
+            .unwrap();
+        authorize(&server, "fresh", true);
+        let req = next(&server, "POST", "/api/users/0/items");
+        assert_eq!(header(&req, "Zotero-API-Key"), Some("fresh"));
+        req.respond(Response::from_string(
+            r#"{"successful":{"0":{"key":"ABCD2345"}}}"#,
+        ))
+        .unwrap();
+    });
+    assert_eq!(client.create_item(&draft).unwrap().key.as_str(), "ABCD2345");
+    assert!(client.key_was_rejected());
+    assert_eq!(client.key(), Some("fresh"));
+    worker.join().unwrap();
 }

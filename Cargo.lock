@@ -1598,9 +1598,11 @@ dependencies = [
  "clap",
  "dotenvy",
  "insta",
+ "md5",
  "serde",
  "serde_json",
  "tempfile",
+ "tiny_http",
  "zotero-client",
 ]
 

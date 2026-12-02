@@ -23,4 +23,6 @@ zotero-client = { path = "../zotero-client", version = "0.1.0" }
 
 [dev-dependencies]
 insta = "1"
+md5 = "0.8"
 tempfile = "3"
+tiny_http = "0.12"

@@ -35,7 +35,21 @@ fn main() -> ExitCode {
                     eprintln!("To resume this upload, retry with --attachment-key {key}.");
                 }
             }
-            ExitCode::FAILURE
+            exit_code(&error)
         }
     }
+}
+
+/// 3 when Zotero cannot be reached, 4 when it answers with an error or rejects the
+/// item, 1 otherwise. (clap uses 2 for usage errors.)
+fn exit_code(error: &anyhow::Error) -> ExitCode {
+    let mut cause = error.downcast_ref::<Error>();
+    while let Some(Error::Attachment { source, .. }) = cause {
+        cause = Some(source);
+    }
+    ExitCode::from(match cause {
+        Some(Error::Http(e)) if e.is_connect() || e.is_timeout() => 3,
+        Some(Error::Server { .. } | Error::ItemRejected(_)) => 4,
+        _ => 1,
+    })
 }

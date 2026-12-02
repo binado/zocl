@@ -9,13 +9,15 @@ use reqwest::header::{CONTENT_TYPE, IF_MATCH, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Client, Error, client::checked};
+use crate::{Client, Error, ItemKey, client::checked};
 
-/// A stored PDF and its parent item.
+/// A PDF stored in Zotero as a child of `parent_key`.
 #[derive(Debug, Serialize)]
 pub struct Attachment {
-    pub parent_key: String,
-    pub key: String,
+    /// The item the PDF belongs to.
+    pub parent_key: ItemKey,
+    /// The attachment record that holds the PDF.
+    pub key: ItemKey,
 }
 
 struct Pdf {
@@ -25,7 +27,7 @@ struct Pdf {
 }
 
 impl Pdf {
-    fn download(url: &str) -> Result<Self, Error> {
+    fn download(url: &str, limit: u64) -> Result<Self, Error> {
         let mut response = HttpClient::builder()
             .timeout(Duration::from_secs(600))
             .build()?
@@ -42,7 +44,13 @@ impl Pdf {
             content_type: content_type.clone(),
         };
         let mut file = tempfile::tempfile()?;
-        let size = response.copy_to(&mut file)?;
+        let size = std::io::copy(&mut (&mut response).take(limit + 1), &mut file)?;
+        if size > limit {
+            return Err(Error::PdfTooLarge {
+                url: url.to_owned(),
+                limit,
+            });
+        }
         file.rewind()?;
         let mut signature = [0; 5];
         if size < 5 {
@@ -80,13 +88,22 @@ enum Upload {
 }
 
 impl Client {
-    /// Download the PDF and store it as a new child of `parent`.
-    pub fn attach_pdf_from_url(&mut self, parent: &str, url: &str) -> Result<Attachment, Error> {
+    /// Download the PDF at `url` and store it as a new child attachment of `parent`.
+    ///
+    /// The download is checked first (it must start with `%PDF-` and fit within the
+    /// size limit), so a bad download creates no record. Every failure is an
+    /// [`Error::Attachment`]. Its `attachment_key` is set once the child record exists,
+    /// and can be passed to [`Client::resume_pdf_from_url`] to finish the upload.
+    pub fn attach_pdf_from_url(
+        &mut self,
+        parent: &ItemKey,
+        url: &str,
+    ) -> Result<Attachment, Error> {
+        let limit = self.max_pdf_bytes;
         let mut prepare = || {
-            self.item_url(parent)?;
-            let pdf = Pdf::download(url)?;
+            let pdf = Pdf::download(url, limit)?;
             let item = self.create_record(json!({
-                "itemType": "attachment", "parentItem": parent, "title": "PDF",
+                "itemType": "attachment", "parentItem": parent.as_str(), "title": "PDF",
                 "linkMode": "imported_url", "url": url, "contentType": "application/pdf"
             }))?;
             Ok((pdf, item.key))
@@ -96,18 +113,25 @@ impl Client {
             .map_err(|e| attachment_error(parent, Some(&key), e))
     }
 
-    /// Finish a previous attachment after its child record was already created.
+    /// Finish an attachment whose child record `key` already exists.
+    ///
+    /// The record must be an imported-URL attachment of `parent` created from the same
+    /// `url`, otherwise [`Error::AttachmentMismatch`] names the field that differs. The
+    /// PDF is downloaded again. If Zotero already stores a file with the same md5 nothing
+    /// is uploaded, so retrying a finished attachment is harmless; a different stored
+    /// file is replaced.
     pub fn resume_pdf_from_url(
         &mut self,
-        parent: &str,
-        key: &str,
+        parent: &ItemKey,
+        key: &ItemKey,
         url: &str,
     ) -> Result<Attachment, Error> {
+        let limit = self.max_pdf_bytes;
         let mut resume = || {
             let data = self.get_item(key)?.data;
             for (field, expected) in [
                 ("itemType", "attachment"),
-                ("parentItem", parent),
+                ("parentItem", parent.as_str()),
                 ("url", url),
                 ("linkMode", "imported_url"),
             ] {
@@ -119,12 +143,12 @@ impl Client {
                     });
                 }
             }
-            let pdf = Pdf::download(url)?;
+            let pdf = Pdf::download(url, limit)?;
             let stored_md5 = data.get("md5").and_then(|v| v.as_str());
             if stored_md5 == Some(&pdf.md5) {
                 return Ok(Attachment {
-                    parent_key: parent.into(),
-                    key: key.into(),
+                    parent_key: parent.clone(),
+                    key: key.clone(),
                 });
             }
             self.store_pdf(parent, key, pdf, stored_md5)
@@ -136,16 +160,12 @@ impl Client {
     /// a stored file needs `If-Match`; a first upload needs `If-None-Match`.
     fn store_pdf(
         &mut self,
-        parent: &str,
-        key: &str,
+        parent: &ItemKey,
+        key: &ItemKey,
         pdf: Pdf,
         stored_md5: Option<&str>,
     ) -> Result<Attachment, Error> {
-        let mut endpoint = self.item_url(key)?;
-        endpoint
-            .path_segments_mut()
-            .map_err(|_| Error::Protocol("invalid API URL"))?
-            .push("file");
+        let endpoint = self.base.join(&format!("users/0/items/{key}/file"))?;
         let http = self.http.clone();
         let post = || match stored_md5 {
             Some(md5) => http.post(endpoint.clone()).header(IF_MATCH, md5),
@@ -153,7 +173,7 @@ impl Client {
         };
         let mtime = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
+            .map_err(|_| Error::Clock)?
             .as_millis();
         let params = [
             ("md5", pdf.md5),
@@ -179,11 +199,13 @@ impl Client {
                 upload_key,
                 content_type,
             } => {
-                let target = Url::parse(&url)?;
+                let target = Url::parse(&url).map_err(|e| Error::InvalidUrl {
+                    what: "upload URL from Zotero",
+                    url: url.clone(),
+                    reason: e.to_string(),
+                })?;
                 if target.origin() != self.base.origin() {
-                    return Err(Error::Protocol(
-                        "upload URL is outside the local Zotero server",
-                    ));
+                    return Err(Error::UploadOutsideServer { url });
                 }
                 checked(
                     http.post(target)
@@ -195,16 +217,16 @@ impl Client {
             }
         }
         Ok(Attachment {
-            parent_key: parent.into(),
-            key: key.into(),
+            parent_key: parent.clone(),
+            key: key.clone(),
         })
     }
 }
 
-fn attachment_error(parent: &str, key: Option<&str>, source: Error) -> Error {
+fn attachment_error(parent: &ItemKey, key: Option<&ItemKey>, source: Error) -> Error {
     Error::Attachment {
-        parent_key: parent.to_owned(),
-        attachment_key: key.map(str::to_owned),
+        parent_key: parent.clone(),
+        attachment_key: key.cloned(),
         source: Box::new(source),
     }
 }
