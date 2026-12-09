@@ -9,6 +9,9 @@ repository.workspace = true
 readme = "README.md"
 include = ["src/**", "tests/**", "README.md", "LICENSE"]
 
+[lints]
+workspace = true
+
 [dependencies]
 md5 = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }

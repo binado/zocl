@@ -9,6 +9,9 @@ repository.workspace = true
 readme = "README.md"
 include = ["src/**/*.rs", "tests/**/*.rs", "tests/snapshots/*.snap", "README.md", "LICENSE"]
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "zocl"
 path = "src/main.rs"
