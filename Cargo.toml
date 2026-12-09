@@ -9,6 +9,14 @@ rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/binado/zocl"
 
+# Priority -1 lets deny-by-default lints and per-lint overrides win over the group.
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
 [profile.release]
 lto = "thin"
 strip = true
